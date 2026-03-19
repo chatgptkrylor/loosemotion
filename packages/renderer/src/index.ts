@@ -31,6 +31,23 @@ export interface RenderOptions {
   headless?: boolean;
   /** Callback for progress updates */
   onProgress?: (frame: number, total: number) => void;
+  /** Audio tracks to mix into video */
+  audioTracks?: AudioTrack[];
+  /** Enable audio capture from browser (experimental) */
+  captureAudio?: boolean;
+}
+
+export interface AudioTrack {
+  /** Path to audio file */
+  path: string;
+  /** Start time in seconds */
+  startTime?: number;
+  /** Volume (0-1) */
+  volume?: number;
+  /** Fade in duration in seconds */
+  fadeIn?: number;
+  /** Fade out duration in seconds */
+  fadeOut?: number;
 }
 
 export interface RenderResult {
@@ -144,7 +161,18 @@ export async function render(options: RenderOptions): Promise<RenderResult> {
 
     // Encode video with FFmpeg
     spinner.text = 'Encoding video with FFmpeg...';
-    await encodeVideo(tempDir, output, fps, codec, quality);
+    
+    // Collect audio tracks (from TTS components or provided tracks)
+    const audioTracks: AudioTrack[] = options.audioTracks || [];
+    
+    // Try to extract audio from browser if captureAudio is enabled
+    if (options.captureAudio) {
+      spinner.text = 'Capturing audio...';
+      // Note: Full browser audio capture requires more complex setup
+      // This is a placeholder for future implementation
+    }
+    
+    await encodeVideoWithAudio(tempDir, output, fps, codec, quality, audioTracks, actualDuration / fps);
 
     // Get file info
     const stats = await fs.stat(output);
@@ -243,30 +271,83 @@ function createRenderHtml(
 }
 
 /**
- * Encode frames to video using FFmpeg
+ * Encode frames to video with optional audio tracks using FFmpeg
  */
-function encodeVideo(
+function encodeVideoWithAudio(
   framesDir: string,
   outputPath: string,
   fps: number,
   codec: string,
-  quality: number
+  quality: number,
+  audioTracks: AudioTrack[],
+  durationSeconds: number
 ): Promise<void> {
   return new Promise((resolve, reject) => {
-    const args = [
-      '-y', // Overwrite output
-      '-framerate', String(fps),
-      '-i', path.join(framesDir, 'frame-%06d.png'),
-      '-c:v',
-      codec === 'h264' ? 'libx264' :
-      codec === 'vp9' ? 'libvpx-vp9' :
-      'prores_ks',
-      '-pix_fmt', 'yuv420p',
-      ...(codec === 'h264' ? ['-crf', String(quality)] : []),
-      ...(codec === 'prores' ? ['-profile:v', '3'] : []),
-      '-movflags', '+faststart',
-      outputPath
-    ];
+    const hasAudio = audioTracks.length > 0;
+    
+    let args: string[];
+    
+    if (hasAudio) {
+      // Build audio filter complex for mixing multiple tracks
+      const filterComplex = audioTracks.map((track, i) => {
+        const delay = Math.round((track.startTime || 0) * 1000); // ms
+        const volume = track.volume ?? 1;
+        const fadeIn = track.fadeIn ?? 0;
+        const fadeOut = track.fadeOut ?? 0;
+        
+        let filters = [];
+        if (delay > 0) filters.push(`adelay=${delay}|${delay}`);
+        if (volume !== 1) filters.push(`volume=${volume}`);
+        if (fadeIn > 0) filters.push(`afade=t=in:ss=0:d=${fadeIn}`);
+        if (fadeOut > 0) {
+          const fadeOutStart = durationSeconds - fadeOut;
+          filters.push(`afade=t=out:st=${fadeOutStart}:d=${fadeOut}`);
+        }
+        
+        return `[${i}:a]${filters.join(',')}[a${i}]`;
+      }).join(';');
+      
+      const mixInput = audioTracks.map((_, i) => `[a${i}]`).join('');
+      const amixFilter = `${mixInput}amix=inputs=${audioTracks.length}:duration=longest[aout]`;
+      
+      args = [
+        '-y',
+        '-framerate', String(fps),
+        '-i', path.join(framesDir, 'frame-%06d.png'),
+        ...audioTracks.flatMap((t, i) => ['-i', t.path]),
+        '-filter_complex', `${filterComplex};${amixFilter}`,
+        '-map', '0:v',
+        '-map', '[aout]',
+        '-c:v',
+        codec === 'h264' ? 'libx264' :
+        codec === 'vp9' ? 'libvpx-vp9' :
+        'prores_ks',
+        '-c:a', 'aac',
+        '-b:a', '192k',
+        '-pix_fmt', 'yuv420p',
+        '-shortest',
+        ...(codec === 'h264' ? ['-crf', String(quality)] : []),
+        ...(codec === 'prores' ? ['-profile:v', '3'] : []),
+        '-movflags', '+faststart',
+        outputPath
+      ];
+    } else {
+      // No audio - video only
+      args = [
+        '-y',
+        '-framerate', String(fps),
+        '-i', path.join(framesDir, 'frame-%06d.png'),
+        '-c:v',
+        codec === 'h264' ? 'libx264' :
+        codec === 'vp9' ? 'libvpx-vp9' :
+        'prores_ks',
+        '-pix_fmt', 'yuv420p',
+        ...(codec === 'h264' ? ['-crf', String(quality)] : []),
+        ...(codec === 'prores' ? ['-profile:v', '3'] : []),
+        '-movflags', '+faststart',
+        outputPath
+      ];
+    }
 
     const ffmpeg = spawn('ffmpeg', args);
     
@@ -290,6 +371,20 @@ function encodeVideo(
 }
 
 /**
+ * Encode frames to video using FFmpeg (legacy - no audio)
+ * @deprecated Use encodeVideoWithAudio instead
+ */
+function encodeVideo(
+  framesDir: string,
+  outputPath: string,
+  fps: number,
+  codec: string,
+  quality: number
+): Promise<void> {
+  return encodeVideoWithAudio(framesDir, outputPath, fps, codec, quality, [], 0);
+}
+
+/**
  * Check if FFmpeg is installed
  */
 export async function checkFFmpeg(): Promise<boolean> {
@@ -299,5 +394,7 @@ export async function checkFFmpeg(): Promise<boolean> {
     ffmpeg.on('close', (code) => resolve(code === 0));
   });
 }
+
+export type { AudioTrack };
 
 export default render;
