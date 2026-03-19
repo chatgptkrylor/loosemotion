@@ -1,0 +1,43 @@
+# Dependencies
+node_modules/
+packages/*/node_modules/
+*.log
+
+# Build outputs
+dist/
+packages/*/dist/
+*.tsbuildinfo
+
+# Temporary files
+.tmp/
+.temp/
+*.tmp
+
+# Frame output for video rendering
+.frames/
+.loosemotion/
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Test outputs
+*.mp4
+*.mov
+*.webm
+
+# Environment
+.env
+.env.local
+
+# Package manager
+.pnpm-store/
+yarn.lock
+package-lock.json
